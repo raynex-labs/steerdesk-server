@@ -1,0 +1,402 @@
+name: Build SteerDesk Server
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["*"]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  ALIYUN_IMAGE: registry.cn-hangzhou.aliyuncs.com/raynex-labs/steerdesk-server
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: write
+
+jobs:
+  validate-deployment:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Validate shell scripts and Compose configuration
+        shell: bash
+        env:
+          COTURN_AUTH_SECRET: ci-validation-only-not-for-production
+          COTURN_STATELESS_NONCE_SECRET: ci-validation-only-not-for-production
+        run: |
+          bash -n docker/start.sh docker/generate_certs.sh
+          docker compose --env-file .env.example config --quiet
+
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+            artifact_name: steerdesk_server-linux-amd64
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            artifact_name: steerdesk_server-linux-arm64
+
+    container:
+      image: ubuntu:22.04
+      options: --user root
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            gnupg \
+            software-properties-common \
+            git \
+            curl \
+            unzip \
+            build-essential
+
+      - name: Install xmake
+        shell: bash
+        run: |
+          add-apt-repository -y ppa:xmake-io/xmake
+          apt-get update
+          apt-get install -y --no-install-recommends xmake
+
+      - name: Build ${{ matrix.arch }} binary
+        env:
+            XMAKE_GLOBALDIR: /data
+            XMAKE_ROOT: y
+        shell: bash
+        run: |
+          xmake f -m release --root -y
+          xmake b --root -vy steerdesk_server
+          BINARY_PATH="$(find build -type f -path '*/release/steerdesk_server' | head -n 1)"
+          test -n "${BINARY_PATH}"
+          mkdir -p dist
+          cp "${BINARY_PATH}" "./dist/${{ matrix.artifact_name }}"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ./dist/${{ matrix.artifact_name }}
+          compression-level: 0
+
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a # v1.2.5
+        with:
+          xmake-version: '3.1.1'
+      - name: Build Windows x64 release
+        run: |
+          xmake f -p windows -a x64 -m release --runtimes=MT -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          xmake b -y steerdesk_server
+      - name: Package Windows server
+        run: ./windows/package.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: steerdesk_server-windows-x64
+          path: build/steerdesk_server-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  docker-build-check:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name != github.event.repository.default_branch }}
+    needs: [validate-deployment, build]
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download amd64 binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: steerdesk_server-linux-amd64
+          path: dist
+
+      - name: Prepare runtime binary path
+        shell: bash
+        run: |
+          mv ./dist/steerdesk_server-linux-amd64 ./dist/steerdesk_server
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Validate SteerDesk Docker image build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/dockerfile
+          platforms: linux/amd64
+          push: false
+          tags: ${{ env.ALIYUN_IMAGE }}:ci
+          cache-from: type=gha,scope=steerdesk-server-amd64
+          cache-to: type=gha,scope=steerdesk-server-amd64,mode=max
+
+  docker-test:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch }}
+    needs: [validate-deployment, build]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-22.04
+            artifact_name: steerdesk_server-linux-amd64
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-22.04-arm
+            artifact_name: steerdesk_server-linux-arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download ${{ matrix.arch }} binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist
+
+      - name: Prepare runtime binary path
+        shell: bash
+        run: |
+          mv "./dist/${{ matrix.artifact_name }}" ./dist/steerdesk_server
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to Aliyun Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Push test Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          tags: ${{ env.ALIYUN_IMAGE }}:test-${{ matrix.arch }}
+          cache-from: type=gha,scope=steerdesk-server-test-${{ matrix.arch }}
+          cache-to: type=gha,scope=steerdesk-server-test-${{ matrix.arch }},mode=max
+
+  docker-test-manifest:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch }}
+    needs: docker-test
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to Aliyun Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Create test multi-arch manifest
+        shell: bash
+        run: |
+          IMAGE_NAME=${{ env.ALIYUN_IMAGE }}
+
+          docker buildx imagetools create \
+            -t ${IMAGE_NAME}:test \
+            ${IMAGE_NAME}:test-amd64 \
+            ${IMAGE_NAME}:test-arm64
+
+  docker-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [validate-deployment, build]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-22.04
+            artifact_name: steerdesk_server-linux-amd64
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-22.04-arm
+            artifact_name: steerdesk_server-linux-arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download ${{ matrix.arch }} binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist
+
+      - name: Prepare runtime binary path
+        shell: bash
+        run: |
+          mv "./dist/${{ matrix.artifact_name }}" ./dist/steerdesk_server
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to Aliyun Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Include the release Compose file in the image metadata
+        id: compose-base
+        run: echo "base=$(base64 -w0 compose.yaml)" >> "$GITHUB_OUTPUT"
+
+      - name: Push Docker image to Aliyun Container Registry
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          labels: cn.steerdesk.server.compose-base64=${{ steps.compose-base.outputs.base }}
+          tags: |
+            ${{ env.ALIYUN_IMAGE }}:${{ github.ref_name }}-${{ matrix.arch }}
+            ${{ env.ALIYUN_IMAGE }}:latest-${{ matrix.arch }}
+          cache-from: type=gha,scope=steerdesk-server-release-${{ matrix.arch }}
+          cache-to: type=gha,scope=steerdesk-server-release-${{ matrix.arch }},mode=max
+
+  docker-manifest:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: docker-release
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to Aliyun Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Create multi-arch manifests
+        shell: bash
+        run: |
+          IMAGE_NAME=${{ env.ALIYUN_IMAGE }}
+
+          docker buildx imagetools create \
+            -t ${IMAGE_NAME}:${GITHUB_REF_NAME} \
+            ${IMAGE_NAME}:${GITHUB_REF_NAME}-amd64 \
+            ${IMAGE_NAME}:${GITHUB_REF_NAME}-arm64
+
+          docker buildx imagetools create \
+            -t ${IMAGE_NAME}:latest \
+            ${IMAGE_NAME}:latest-amd64 \
+            ${IMAGE_NAME}:latest-arm64
+
+          image="${IMAGE_NAME}:${GITHUB_REF_NAME}"
+          docker buildx imagetools inspect --raw "$image" | jq -e --arg image "$image" '
+            def digest($arch; $variant):
+              [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)
+               | select((.platform.variant // $variant) == $variant) | .digest] | unique
+              | if length == 1 and (.[0] | test("^sha256:[0-9a-f]{64}$"))
+                then .[0] else error("Expected one linux/" + $arch + " image digest") end;
+            {image: $image, platforms: {"linux/amd64": digest("amd64"; "v1"), "linux/arm64": digest("arm64"; "v8")}}
+          ' > docker-image.json
+
+      - name: Save release image digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-image-digests
+          path: docker-image.json
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, build-windows, docker-manifest]
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: steerdesk_server-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: steerdesk_server-windows-x64
+          path: dist
+
+      - name: Download release image digests
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-image-digests
+          path: dist
+
+      - name: Prepare deployment assets
+        shell: bash
+        env:
+          STEERDESK_IMAGE_REPOSITORY: ${{ env.ALIYUN_IMAGE }}
+        run: |
+          cp compose.yaml installer/install-linux.py dist/
+          for arch in amd64 arm64; do
+            stage=$(mktemp -d)
+            cp "dist/steerdesk_server-linux-${arch}" "$stage/steerdesk_server"
+            chmod 0755 "$stage/steerdesk_server"
+            cp -r src/admin/web "$stage/admin"
+            cp installer/install-linux.py docker/generate_certs.sh "$stage/"
+            (cd "$stage" && zip -qr "$GITHUB_WORKSPACE/dist/steerdesk_server-linux-${arch}.zip" .)
+          done
+          sed \
+            "s|^STEERDESK_IMAGE=.*|STEERDESK_IMAGE=${STEERDESK_IMAGE_REPOSITORY}:${GITHUB_REF_NAME}|" \
+            .env.example > dist/env.example
+          grep -F "STEERDESK_IMAGE=${STEERDESK_IMAGE_REPOSITORY}:${GITHUB_REF_NAME}" dist/env.example
+          (cd dist && zip -q steerdesk-compose.zip compose.yaml env.example install-linux.py)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/steerdesk_server-linux-amd64
+            dist/steerdesk_server-linux-arm64
+            dist/steerdesk_server-windows-x64.zip
+            dist/steerdesk_server-linux-amd64.zip
+            dist/steerdesk_server-linux-arm64.zip
+            dist/steerdesk-compose.zip
+            dist/compose.yaml
+            dist/env.example
+            dist/docker-image.json
+          generate_release_notes: true
