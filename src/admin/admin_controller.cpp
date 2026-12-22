@@ -1,6 +1,7 @@
 #include "admin_controller.h"
 #include "session_recovery.h"
 #include "notification_service.h"
+#include "release_store.h"
 #include "log.h"
 
 #include <algorithm>
@@ -58,7 +59,8 @@ bool IsAdminPagePath(std::string path) {
   return path == "/admin" || path == "/admin/overview" ||
          path == "/admin/resources" || path == "/admin/data" ||
          path == "/admin/settings" || path == "/admin/about" ||
-         path == "/admin/announcements" || path == "/admin/risk";
+         path == "/admin/announcements" || path == "/admin/risk" ||
+         path == "/admin/releases";
 }
 
 int HexValue(char ch) {
@@ -169,6 +171,22 @@ std::string LowerAscii(std::string value) {
                    return static_cast<char>(std::tolower(ch));
                  });
   return value;
+}
+
+// Printable UTF-8 text without control bytes, bounded in bytes.
+bool IsSafeReleaseText(const std::string& value, size_t max_bytes) {
+  if (value.size() > max_bytes) return false;
+  for (const char ch : value) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte < 0x20 || byte == 0x7f) return false;
+  }
+  return true;
+}
+
+bool IsReleaseDownloadUrl(const std::string& url) {
+  if (url.empty()) return true;
+  if (!IsSafeReleaseText(url, 512)) return false;
+  return url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
 }
 
 std::string ClientKind(const OnlineDeviceInfo& device) {
@@ -395,6 +413,7 @@ AdminHttpResponse AdminController::Handle(const AdminHttpRequest& request) {
     return HandleRuntimeSettings(request, path == "/api/admin/settings/retention-preview");
   if (path == "/api/admin/capacity") return HandleCapacity(request);
   if (path == "/api/admin/risk") return HandleRiskControl(request);
+  if (path == "/api/admin/releases") return HandleReleases(request);
 
   if (NotificationService::IsAdminRoute(path)) {
     if (!notifications_) return ErrorResponse(503, "notifications_unavailable");
@@ -646,6 +665,69 @@ AdminHttpResponse AdminController::HandleRiskControl(const AdminHttpRequest& req
   }
   LOG_INFO("Admin [{}] risk control [{}] scope [{}] target [{}]", auth_->Username(), action, scope, target);
   return JsonResponse(200, {{"ok", true}, {"target", target}});
+}
+
+AdminHttpResponse AdminController::HandleReleases(
+    const AdminHttpRequest& request) {
+  if (!releases_) return ErrorResponse(503, "releases_unavailable");
+  if (request.method == "GET") return JsonResponse(200, releases_->List());
+  if (request.method != "POST") return ErrorResponse(405, "method_not_allowed");
+
+  const auto token =
+      AdminAuth::ExtractCookie(request.cookie, kSessionCookieName);
+  if (!auth_->ValidateCsrf(token, request.csrf_token))
+    return ErrorResponse(403, "invalid_csrf");
+  if (request.content_type != "application/json" &&
+      request.content_type != "application/json; charset=utf-8")
+    return ErrorResponse(415, "json_required");
+  if (request.body.size() > 16 * 1024) return ErrorResponse(413, "request_too_large");
+
+  const auto body = nlohmann::json::parse(request.body, nullptr, false);
+  if (!body.is_object()) return ErrorResponse(400, "invalid_json");
+  const std::string action = body.value("action", "save");
+  if (action != "save" && action != "delete")
+    return ErrorResponse(400, "invalid_request");
+  if (!body.contains("platform") || !body["platform"].is_string() ||
+      !ReleaseStore::IsPlatform(body["platform"].get<std::string>()))
+    return ErrorResponse(400, "invalid_platform");
+  if (!body.contains("version") || !body["version"].is_string() ||
+      !ReleaseStore::IsValidVersion(body["version"].get<std::string>()))
+    return ErrorResponse(400, "invalid_version");
+  const std::string platform = body["platform"];
+  const std::string version = body["version"];
+
+  if (action == "delete") {
+    const auto deleted = releases_->Delete(platform, version);
+    if (!deleted.removed) return ErrorResponse(404, "not_found");
+    if (deleted.public_changed && release_changed_) release_changed_();
+    LOG_INFO("Admin [{}] removed client release [{} {}]", auth_->Username(),
+             platform, version);
+    return JsonResponse(200, {{"ok", true}});
+  }
+
+  for (const auto* key : {"release_notes", "download_url", "min_supported_version"})
+    if (body.contains(key) && !body[key].is_string())
+      return ErrorResponse(400, "invalid_request");
+  if (body.contains("publish") && !body["publish"].is_boolean())
+    return ErrorResponse(400, "invalid_request");
+  const std::string release_notes = body.value("release_notes", "");
+  const std::string download_url = body.value("download_url", "");
+  const std::string min_supported_version = body.value("min_supported_version", "");
+  if (!IsSafeReleaseText(release_notes, 4000) ||
+      !IsReleaseDownloadUrl(download_url))
+    return ErrorResponse(400, "invalid_release");
+  if (!min_supported_version.empty() &&
+      !ReleaseStore::IsValidVersion(min_supported_version))
+    return ErrorResponse(400, "invalid_version");
+
+  const bool publish = body.value("publish", false);
+  const auto result = releases_->Save(platform, version, release_notes,
+                                      download_url, min_supported_version,
+                                      publish);
+  if (result.public_changed && release_changed_) release_changed_();
+  LOG_INFO("Admin [{}] saved client release [{} {}] published={}",
+           auth_->Username(), platform, version, publish);
+  return JsonResponse(200, {{"ok", true}, {"item", result.item}});
 }
 
 AdminHttpResponse AdminController::HandleAdminPage() {

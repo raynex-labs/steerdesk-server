@@ -11,7 +11,7 @@
 - **信令通道** — 基于 WSS，负责设备登录、会话建立与消息中转
 - **设备管理** — 设备身份注册、密码验证、在线状态与会话信息，全部落在 SQLite
 - **中继支持** — 按需签发短期 TURN 凭据；客户端优先 P2P 直连，直连不通时经 Coturn 中继
-- **管理后台** — 浏览器访问 `/admin`，查看在线与日活指标、管理会话、导出或清理设备数据
+- **管理后台** — 浏览器访问 `/admin`，查看在线与日活指标、管理会话、导出或清理设备数据、发布客户端版本
 
 配套组件：[SteerDesk 桌面客户端](https://github.com/kunkundi/steerdesk) · [SteerDesk Web 客户端](https://github.com/kunkundi/steerdesk-web-client) · [Coturn](https://github.com/coturn/coturn)（中继服务，Compose 部署时自动附带）
 
@@ -43,7 +43,7 @@ openssl rand -hex 32   # 用作 COTURN_STATELESS_NONCE_SECRET
 
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
-| `9099` | TCP | WSS 信令、HTTPS 状态接口与后台 |
+| `9099` | TCP | WSS 信令、HTTPS 状态与版本接口、后台 |
 | `3478` | TCP / UDP | STUN / TURN |
 | `50000`–`60000` | UDP | TURN 中继段 |
 
@@ -85,7 +85,7 @@ curl --fail --cacert /var/lib/steerdesk/certs/steerdesk.hrids.com_root.crt \
 
 ## 管理后台
 
-配置了 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 后，浏览器打开 `https://服务器:9099/admin`。可用页面包括运行概览、服务器资源、数据管理、风控、公告与系统设置；后台也可独立监听端口（`STEERDESK_ADMIN_PORT`）。功能与统计口径详见 [ADMIN.md](docs/ADMIN.md)。
+配置了 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 后，浏览器打开 `https://服务器:9099/admin`。可用页面包括运行概览、服务器资源、数据管理、风控、公告、客户端版本与系统设置；后台也可独立监听端口（`STEERDESK_ADMIN_PORT`）。功能与统计口径详见 [ADMIN.md](docs/ADMIN.md)。
 
 ## 运维要点
 

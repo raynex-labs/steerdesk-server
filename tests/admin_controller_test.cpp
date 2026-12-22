@@ -11,6 +11,7 @@
 #include "admin_auth.h"
 #include "device_db_manager.h"
 #include "presence_manager.h"
+#include "release_store.h"
 #include "transmission_manager.h"
 
 int main() {
@@ -75,7 +76,7 @@ int main() {
   expect(admin_page.body.find("/admin/assets/admin.js") != std::string::npos,
          "admin page references separated frontend script");
   for (const std::string page : {"/admin/", "/admin/overview", "/admin/data",
-                                 "/admin/about"}) {
+                                 "/admin/about", "/admin/releases"}) {
     for (const std::string suffix : {"", "?source=bookmark", "/"}) {
       if (page == "/admin/" && suffix == "/") continue;
       const std::string resource = page + suffix;
@@ -501,6 +502,139 @@ int main() {
          "disconnect missing transmission is idempotent");
   expect(already_closed.body.find("already_closed") != std::string::npos,
          "idempotent disconnect reports already_closed");
+
+  const auto release_db_path =
+      std::filesystem::temp_directory_path() /
+      ("steerdesk_admin_release_test_" +
+       std::to_string(std::chrono::steady_clock::now()
+                          .time_since_epoch()
+                          .count()) +
+       ".db");
+  {
+    ReleaseStore releases(release_db_path.string());
+    int public_changes = 0;
+    AdminController release_controller(
+        &auth, nullptr, transmission, nullptr,
+        [](const std::string&, nlohmann::json) {});
+    release_controller.SetReleaseStore(&releases);
+    release_controller.SetReleaseChangeCallback(
+        [&public_changes] { ++public_changes; });
+
+    expect(!AdminController::IsAdminRoute("/api/version"),
+           "/api/version is a public route");
+    expect(AdminController::IsAdminRoute("/admin/releases"),
+           "/admin/releases is an admin page");
+
+    const auto release_page =
+        release_controller.Handle({"GET", "/admin/releases", "", ""});
+    expect(release_page.status == 200 &&
+               release_page.body.find("/admin/assets/admin.js") !=
+                   std::string::npos,
+           "release page serves the admin frontend");
+
+    auto list = release_controller.Handle(
+        {"GET", "/api/admin/releases", "", "cd_admin_session=" + *token});
+    expect(list.status == 200 &&
+               nlohmann::json::parse(list.body).at("items").empty(),
+           "release list starts empty");
+
+    auto unauthorized = release_controller.Handle(
+        {"GET", "/api/admin/releases", "", ""});
+    expect(unauthorized.status == 401, "release list requires a session");
+
+    auto no_csrf = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1.1.0"})",
+         "cd_admin_session=" + *token});
+    expect(no_csrf.status == 403, "release save requires a CSRF token");
+
+    const auto csrf = *auth.CsrfToken(*token);
+    auto wrong_type = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1.1.0"})",
+         "cd_admin_session=" + *token, csrf, "text/plain"});
+    expect(wrong_type.status == 415, "release save requires JSON");
+
+    auto invalid_platform = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"solaris","version":"1.1.0"})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(invalid_platform.status == 400 &&
+               invalid_platform.body.find("invalid_platform") !=
+                   std::string::npos,
+           "unknown platforms are rejected");
+
+    auto invalid_version = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1 1"})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(invalid_version.status == 400 &&
+               invalid_version.body.find("invalid_version") !=
+                   std::string::npos,
+           "malformed versions are rejected");
+
+    auto invalid_url = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1.1.0","download_url":"ftp://example.com/a.exe"})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(invalid_url.status == 400 &&
+               invalid_url.body.find("invalid_release") != std::string::npos,
+           "download links must be HTTP URLs");
+
+    auto saved = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1.1.0","release_notes":"notes","download_url":"https://example.com/a.exe","min_supported_version":"1.0.0","publish":true})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(saved.status == 200,
+           "published release saves through the admin API");
+    expect(nlohmann::json::parse(saved.body).at("item").at("latest") == true,
+           "saved release reports latest");
+    expect(public_changes == 1, "publishing refreshes the public snapshot");
+
+    auto draft = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1.0.5","publish":false})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(draft.status == 200 &&
+               nlohmann::json::parse(draft.body).at("item").at("latest") ==
+                   false,
+           "draft release is saved without publishing");
+    expect(public_changes == 1,
+           "a draft save leaves the public snapshot alone");
+
+    auto withdraw = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"platform":"windows","version":"1.1.0","publish":false})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(withdraw.status == 200 && public_changes == 2,
+           "withdrawing the latest release refreshes the public snapshot");
+    expect(releases.PublicPlatforms().at("platforms").empty(),
+           "withdrawn platforms disappear from the public snapshot");
+
+    auto listed = release_controller.Handle(
+        {"GET", "/api/admin/releases", "", "cd_admin_session=" + *token});
+    expect(nlohmann::json::parse(listed.body).at("items").size() == 2,
+           "release list keeps drafts and withdrawn releases");
+
+    auto missing = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"action":"delete","platform":"windows","version":"9.9.9"})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(missing.status == 404,
+           "deleting a missing release reports not found");
+
+    auto removed = release_controller.Handle(
+        {"POST", "/api/admin/releases",
+         R"({"action":"delete","platform":"windows","version":"1.1.0"})",
+         "cd_admin_session=" + *token, csrf, "application/json"});
+    expect(removed.status == 200 && public_changes == 2,
+           "removing a withdrawn release leaves the public snapshot alone");
+    expect(releases.List().at("items").size() == 1,
+           "delete removes only the selected release");
+  }
+  std::filesystem::remove(release_db_path);
+  std::filesystem::remove(release_db_path.string() + "-wal");
+  std::filesystem::remove(release_db_path.string() + "-shm");
 
   return failures == 0 ? 0 : 1;
 }

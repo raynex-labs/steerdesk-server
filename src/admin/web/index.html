@@ -63,6 +63,10 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 11 14-6v14L3 13v-2Z"/><path d="M7 13.5V18a2 2 0 0 0 2 2h1l1-6"/></svg>
           <span data-i18n="Announcements">Announcements</span>
         </a>
+        <a href="/admin/releases" data-page-link="releases">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14V2"/><path d="m7 7 5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>
+          <span data-i18n="Client releases">Client releases</span>
+        </a>
       </div>
       <div class="nav-group" role="group" aria-labelledby="nav-system">
         <span id="nav-system" class="nav-label" data-i18n="System">System</span>
@@ -146,6 +150,66 @@
             </form>
           </div>
           <section class="panel settings-panel runtime-panel" data-runtime-group="announcements"></section>
+        </section>
+        <section id="release-page" class="hidden" data-page="releases" aria-labelledby="releases-title">
+          <div class="page-heading">
+            <div>
+              <h1 id="releases-title" data-i18n="Client releases">Client releases</h1>
+              <p class="section-description" data-i18n="Published releases are served to clients at /api/version without a session. Only metadata and download links are stored here; installers stay on your own hosting.">Published releases are served to clients at /api/version without a session. Only metadata and download links are stored here; installers stay on your own hosting.</p>
+            </div>
+            <button id="release-refresh" type="button" data-i18n="Refresh">Refresh</button>
+          </div>
+          <div class="release-layout">
+            <div class="panel release-list-panel">
+              <div id="release-list"></div>
+            </div>
+            <form id="release-form" class="panel release-editor">
+              <h2 id="release-editor-heading" data-i18n="New release">New release</h2>
+              <div class="release-fields">
+                <label for="release-platform">
+                  <span data-i18n="Platform">Platform</span>
+                  <select id="release-platform">
+                    <option value="windows">Windows</option>
+                    <option value="macos">macOS</option>
+                    <option value="linux">Linux</option>
+                    <option value="android">Android</option>
+                    <option value="ios">iOS</option>
+                    <option value="harmony">HarmonyOS</option>
+                    <option value="web">Web</option>
+                    <option value="cli">CLI</option>
+                  </select>
+                </label>
+                <label for="release-version">
+                  <span data-i18n="Version">Version</span>
+                  <input id="release-version" maxlength="64" autocomplete="off" spellcheck="false" dir="ltr" required>
+                </label>
+              </div>
+              <div class="release-fields">
+                <label for="release-min-version">
+                  <span data-i18n="Minimum supported version">Minimum supported version</span>
+                  <input id="release-min-version" maxlength="64" autocomplete="off" spellcheck="false" dir="ltr" aria-describedby="release-min-hint">
+                </label>
+                <label for="release-url">
+                  <span data-i18n="Download URL">Download URL</span>
+                  <input id="release-url" maxlength="512" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://" aria-describedby="release-url-hint">
+                </label>
+              </div>
+              <p id="release-min-hint" class="section-description" data-i18n="Clients below the minimum supported version are told to update. Leave it empty to disable that check for the release.">Clients below the minimum supported version are told to update. Leave it empty to disable that check for the release.</p>
+              <label for="release-notes" data-i18n="Release notes">Release notes</label>
+              <textarea id="release-notes" rows="8" maxlength="4000"></textarea>
+              <p id="release-url-hint" class="section-description" data-i18n="Publish publishes this release to clients as the platform's latest. Saving without publishing only keeps the record in the list.">Publish publishes this release to clients as the platform's latest. Saving without publishing only keeps the record in the list.</p>
+              <label class="release-publish">
+                <input type="checkbox" id="release-publish">
+                <span data-i18n="Publish as the platform's latest release">Publish as the platform's latest release</span>
+              </label>
+              <div class="release-actions">
+                <button type="submit" class="primary" data-i18n="Save release">Save release</button>
+                <button type="button" id="release-delete" class="danger hidden" data-i18n="Delete release">Delete release</button>
+              </div>
+              <p id="release-status" role="status"></p>
+              <p id="release-error" class="error" role="alert"></p>
+            </form>
+          </div>
         </section>
         <div id="dashboard-error" class="error refresh-error" role="alert"></div>
         <section id="overview" class="hidden" data-page="overview" aria-labelledby="overview-title">

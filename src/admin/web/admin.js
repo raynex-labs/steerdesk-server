@@ -111,6 +111,21 @@
       'Announcement changed or was deleted elsewhere. Refresh and select it again.': '公告已被其他管理员修改或删除，请刷新并重新选择。',
       'Announcement text is empty or exceeds the byte limit.': '公告内容为空或超过字节数限制。',
       'Unable to load, save or delete announcements. Please retry.': '加载、保存或删除公告失败，请重试。',
+      'Client releases': '客户端版本',
+      'Published releases are served to clients at /api/version without a session. Only metadata and download links are stored here; installers stay on your own hosting.': '已发布的版本通过 /api/version 提供给客户端查询，无需登录。这里只保存版本信息与下载链接，安装包放在你自己的存储上。',
+      'Add release': '添加版本', 'Edit release': '编辑版本', 'New release': '新建版本',
+      'Platform': '平台', 'Minimum supported version': '最低可用版本', 'Download URL': '下载地址',
+      'Release notes': '更新说明',
+      'Clients below the minimum supported version are told to update. Leave it empty to disable that check for the release.': '低于最低可用版本的客户端会被要求更新；留空表示该版本不做这项检查。',
+      "Publish publishes this release to clients as the platform's latest. Saving without publishing only keeps the record in the list.": '勾选发布后，该版本会作为此平台的最新版本下发给客户端；不勾选只保存在列表里。',
+      "Publish as the platform's latest release": '发布为该平台的最新版本',
+      'Save release': '保存版本', 'Delete release': '删除版本', 'Latest': '最新',
+      'No releases yet': '暂无版本记录', 'None published': '尚未发布',
+      'Delete this release? Published clients will no longer see it.': '确定删除该版本吗？删除后客户端将不再收到它的信息。',
+      'Release saved.': '版本已保存。', 'Release deleted.': '版本已删除。',
+      'Invalid platform or version. Use letters, digits and . - _ + only.': '平台或版本号无效，版本号只能包含字母、数字和 . - _ +。',
+      'Release notes or download URL is invalid. Download links must start with http:// or https://.': '更新说明或下载地址无效，下载地址必须以 http:// 或 https:// 开头。',
+      'Unable to load, save or delete releases. Please retry.': '加载、保存或删除版本失败，请重试。',
       'Skip to content': '跳转到主要内容',
       'Administration': '服务端管理',
       'Main navigation': '主要导航',
@@ -345,6 +360,7 @@
       updateLiveDurations();
       renderDataPreview();
       renderAnnouncements();
+      renderReleases();
       renderRisk();
     }
 
@@ -371,7 +387,8 @@
 
     const pagePath = window.location.pathname.replace(/\/$/, '');
     const pageLabels = {overview: 'Overview', resources: 'Server resources', data: 'Data management',
-      risk: 'Risk controls', announcements: 'Announcements', settings: 'Settings', about: 'About'};
+      risk: 'Risk controls', announcements: 'Announcements', releases: 'Client releases',
+      settings: 'Settings', about: 'About'};
     const currentPage = Array.from(dashboardNav.querySelectorAll('[data-page-link]'))
       .find(link => link.pathname === pagePath)?.dataset.pageLink || 'overview';
 
@@ -510,6 +527,7 @@
       updateDocumentTitle();
       loadRuntimeSettings();
       if (currentPage === 'announcements') loadAnnouncements();
+      if (currentPage === 'releases') loadReleases();
       if (currentPage === 'risk') { loadRisk(); if (!listTimer) listTimer = setInterval(loadRisk, 5000); }
       if ((currentPage === 'resources' || currentPage === 'settings') && !currentResources) refreshResources();
       if (currentPage === 'overview') refreshLists();
@@ -520,7 +538,6 @@
       ++runtimeGeneration;
       for (const panel of runtimePanels) panel.replaceChildren();
       document.getElementById('auth-loading').classList.add('hidden');
-      resetUpdate();
       resetDeviceData();
       expandedDevices.clear();
       ++riskSerial; riskItems = []; riskOffset = 0; riskTotal = 0; riskStale = true;
@@ -528,6 +545,8 @@
       for (const id of ['status', 'error']) setMessage(`risk-${id}`, '');
       for (const id of ['total', 'restricted', 'manual']) riskElement(id).textContent = '—';
       renderRisk();
+      ++releaseLoadSerial; releaseItems = []; editRelease();
+      setMessage('release-status', ''); setMessage('release-error', '');
       ++listRefreshSerial;
       listRefreshPending = false;
       dashboardView.classList.add('hidden');
@@ -1880,8 +1899,173 @@
     announcementElement('prev').addEventListener('click', () => { announcementOffset = Math.max(0, announcementOffset - 20); loadAnnouncements(); });
     announcementElement('next').addEventListener('click', () => { announcementOffset += 20; loadAnnouncements(); });
 
-    const riskElement = id => document.getElementById(`risk-${id}`);
-    let riskItems = [], riskOffset = 0, riskTotal = 0, riskSerial = 0;
+    const releaseElement = id => document.getElementById(`release-${id}`);
+    let releaseItems = [], releaseBusy = false, releaseLoadSerial = 0;
+    let releaseEditing = {platform: 'windows', version: '', latest: false};
+
+    function releasePlatformLabel(platform) {
+      const option = document.querySelector(`#release-platform option[value="${platform}"]`);
+      return option ? option.textContent : platform;
+    }
+
+    function applyReleaseLock() {
+      const editing = Boolean(releaseEditing.version);
+      releaseElement('platform').disabled = releaseBusy || editing;
+      releaseElement('version').disabled = releaseBusy || editing;
+      for (const id of ['min-version', 'url', 'notes', 'publish', 'delete', 'refresh'])
+        releaseElement(id).disabled = releaseBusy;
+      releaseElement('form').querySelector('button[type="submit"]').disabled = releaseBusy;
+    }
+
+    function renderReleases() {
+      const list = releaseElement('list');
+      const focusedKey = document.activeElement?.dataset.releaseKey;
+      list.replaceChildren();
+      if (!releaseItems.length) {
+        const empty = document.createElement('p');
+        empty.textContent = t('No releases yet');
+        list.append(empty);
+      }
+      let group = '';
+      for (const item of releaseItems) {
+        if (item.platform !== group) {
+          group = item.platform;
+          const label = document.createElement('p');
+          label.className = 'release-group-label';
+          label.textContent = releasePlatformLabel(group);
+          list.append(label);
+        }
+        const key = `${item.platform} ${item.version}`;
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'release-item';
+        button.dataset.releaseKey = key;
+        button.disabled = releaseBusy;
+        button.setAttribute('aria-pressed', String(item.platform === releaseEditing.platform && item.version === releaseEditing.version));
+        const top = document.createElement('span'); top.className = 'release-item-top';
+        const version = document.createElement('strong'); version.textContent = item.version;
+        const badge = document.createElement('span');
+        badge.className = `badge ${item.latest ? 'green' : 'slate'}`;
+        badge.textContent = t(item.latest ? 'Latest' : 'Draft');
+        const meta = document.createElement('small');
+        meta.textContent = new Date(item.updated_at * 1000).toLocaleString(locale()) +
+          (item.min_supported_version ? ` · ${t('Minimum supported version')} ${item.min_supported_version}` : '');
+        top.append(version, badge);
+        button.append(top, meta);
+        if (item.release_notes) {
+          const excerpt = document.createElement('span');
+          excerpt.className = 'release-excerpt';
+          excerpt.textContent = item.release_notes;
+          button.append(excerpt);
+        }
+        button.addEventListener('click', () => editRelease(item));
+        list.append(button);
+        if (button.dataset.releaseKey === focusedKey) button.focus({preventScroll: true});
+      }
+      setMessage('release-editor-heading', releaseEditing.version ? 'Edit release' : 'Add release');
+      releaseElement('delete').classList.toggle('hidden', !releaseEditing.version);
+      applyReleaseLock();
+    }
+
+    function editRelease(item = {platform: 'windows', version: '', latest: false, min_supported_version: '', download_url: '', release_notes: ''}) {
+      releaseEditing = {platform: item.platform, version: item.version, latest: item.latest};
+      releaseElement('platform').value = item.platform;
+      releaseElement('version').value = item.version;
+      releaseElement('min-version').value = item.min_supported_version || '';
+      releaseElement('url').value = item.download_url || '';
+      releaseElement('notes').value = item.release_notes || '';
+      releaseElement('publish').checked = Boolean(item.latest);
+      setMessage('release-status', ''); setMessage('release-error', '');
+      renderReleases();
+    }
+
+    function releaseError(error) {
+      setMessage('release-error',
+        error.message === 'invalid_platform' || error.message === 'invalid_version'
+          ? 'Invalid platform or version. Use letters, digits and . - _ + only.'
+          : error.message === 'invalid_release'
+            ? 'Release notes or download URL is invalid. Download links must start with http:// or https://.'
+            : 'Unable to load, save or delete releases. Please retry.');
+    }
+
+    async function releaseRequest(options) {
+      const response = await fetch('/api/admin/releases', {
+        credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000), ...options
+      });
+      if (response.status === 401) { showLogin(''); throw new Error('unauthorized'); }
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'request_failed');
+      return result;
+    }
+
+    async function loadReleases() {
+      const serial = ++releaseLoadSerial;
+      try {
+        const data = await releaseRequest();
+        if (serial !== releaseLoadSerial || !loginView.classList.contains('hidden')) return;
+        releaseItems = data.items || [];
+        renderReleases();
+      } catch (error) {
+        if (serial === releaseLoadSerial && loginView.classList.contains('hidden')) releaseError(error);
+      }
+    }
+
+    async function mutateRelease(body) {
+      releaseBusy = true;
+      ++releaseLoadSerial;
+      setMessage('release-status', ''); setMessage('release-error', '');
+      renderReleases();
+      try {
+        const session = await fetch('/api/admin/data-session', {credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000)});
+        if (session.status === 401) showLogin('');
+        if (!session.ok) throw new Error('unauthorized');
+        const {csrf_token} = await session.json();
+        await releaseRequest({method: 'POST', headers: {'Content-Type': 'application/json', 'X-SteerDesk-CSRF': csrf_token}, body: JSON.stringify(body)});
+        if (body.action === 'delete') {
+          editRelease();
+          setMessage('release-status', 'Release deleted.');
+        } else {
+          setMessage('release-status', 'Release saved.');
+        }
+        releaseBusy = false;
+        await loadReleases();
+      } catch (error) {
+        releaseError(error);
+      } finally {
+        releaseBusy = false;
+        renderReleases();
+      }
+    }
+
+    releaseElement('form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (releaseBusy) return;
+      const version = releaseElement('version').value.trim();
+      if (!/^[0-9A-Za-z._+-]{1,64}$/.test(version) || !/[0-9]/.test(version)) {
+        setMessage('release-error', 'Invalid platform or version. Use letters, digits and . - _ + only.');
+        return;
+      }
+      const downloadUrl = releaseElement('url').value.trim();
+      if (downloadUrl && !/^https?:\/\//.test(downloadUrl)) {
+        setMessage('release-error', 'Release notes or download URL is invalid. Download links must start with http:// or https://.');
+        return;
+      }
+      await mutateRelease({
+        platform: releaseElement('platform').value,
+        version,
+        min_supported_version: releaseElement('min-version').value.trim(),
+        download_url: downloadUrl,
+        release_notes: releaseElement('notes').value.trim(),
+        publish: releaseElement('publish').checked
+      });
+    });
+    releaseElement('delete').addEventListener('click', async () => {
+      if (releaseBusy || !releaseEditing.version) return;
+      if (!confirm(t('Delete this release? Published clients will no longer see it.'))) return;
+      await mutateRelease({action: 'delete', platform: releaseEditing.platform, version: releaseEditing.version});
+    });
+    releaseElement('refresh').addEventListener('click', loadReleases);
+
+    const riskElement = id => document.getElementById(`risk-${id}`);    let riskItems = [], riskOffset = 0, riskTotal = 0, riskSerial = 0;
     let riskBusy = false, riskStale = true, riskLoading = false, riskReloadPending = false, riskLoadError = false;
     function riskWait(seconds) {
       if (!seconds) return '—';

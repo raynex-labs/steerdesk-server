@@ -2,7 +2,7 @@
 
 [Back to project home](../README.md) · [中文](ADMIN.md)
 
-**Contents**: [Enable and pages](#admin) · [Separate admin port](#separate-port) · [Resources and connection limits](#resources-and-connection-limits) · [Runtime settings](#runtime-settings) · [Authentication risk controls](#risk-controls) · [Daily-active metric](#daily-active-controllers) · [UI and login](#ui-and-login) · [Device data requests](#device-data-requests)
+**Contents**: [Enable and pages](#admin) · [Separate admin port](#separate-port) · [Resources and connection limits](#resources-and-connection-limits) · [Runtime settings](#runtime-settings) · [Authentication risk controls](#risk-controls) · [Client releases](#client-releases) · [Daily-active metric](#daily-active-controllers) · [UI and login](#ui-and-login) · [Device data requests](#device-data-requests)
 
 ## Enable and pages
 
@@ -19,6 +19,7 @@ On wide screens the navigation sits on the left; on narrow screens it moves to t
 | Data management (`/admin/data`) | Device-record query, export, cleanup |
 | Risk controls (`/admin/risk`) | View and manage password-authentication restrictions |
 | Announcements (`/admin/announcements`) | Edit and publish announcements |
+| Client releases (`/admin/releases`) | Publish per-platform client versions, notes, and download links served at `/api/version` |
 | Settings (`/admin/settings`) | Refresh preferences, connection limits, auth queue, ICE/TURN, admin sessions |
 | About (`/admin/about`) | Server version, project summary, license, links |
 
@@ -48,7 +49,7 @@ Division between the two listeners:
 
 | Entry point | Serves |
 | --- | --- |
-| Original signaling port | Client WSS and the public `/stats`, `/api/stats`; admin pages, static assets, and `/api/admin/*` return 404 |
+| Original signaling port | Client WSS and the public `/stats`, `/api/stats`, `/api/version`; admin pages, static assets, and `/api/admin/*` return 404 |
 | Separate admin port | HTTPS admin pages, static assets, admin API; keeps login and CSRF validation, rejects WebSocket upgrades |
 
 Both ports share the TLS certificate. Use a hostname matching the certificate and reach `https://admin-host:9100/admin` via localhost, an SSH tunnel, or a restricted management network. Behind a reverse proxy, point the restricted management upstream at the new port and keep the public signaling entry on the original port. After switching, verify: the admin entry signs in, the original port's `/admin` returns 404, and its `/stats` still returns 200.
@@ -103,6 +104,36 @@ API: `GET /api/admin/risk` supports `search`, `scope=all|controller|ip|pair`, `k
 Clear with `{"action":"clear","scope":"controller","target":"123456789"}`; IP rules use `scope: "ip"`; pair records accept only `clear`, submitting the GET's `scope: "pair"` and original `target` verbatim. The legacy `scope: "device"` is no longer accepted. Successful operations record the administrator, action, type, and subject; rules are re-checked before enqueueing, before computing, and before completing authentication.
 
 Compatibility: un-upgraded clients still share the source-IP limit and may affect each other behind one NAT; upgraded verified controllers get independent failure budgets and auth-queue source quotas; explicit IP rules and global resource caps still apply. With the target-total restriction removed, distributed and multi-identity guessing must be countered by registration rate limits and source handling.
+
+## Client releases
+
+<a id="client-releases"></a>
+
+The client releases page keeps release records per platform (Windows / macOS / Linux / Android / iOS / HarmonyOS / Web / CLI). Each record holds a version, release notes, a download link, and a minimum supported version, stored in the SQLite `client_releases` table; saving the same platform and version updates that record. The server stores metadata only — installers stay on your own hosting.
+
+- **Publish**: save with "Publish as the platform's latest release" checked and clients receive that record. A platform has at most one published release; publishing another withdraws the previous one.
+- **Withdraw**: save the currently published record with the box unchecked to leave the platform without a public version. The record stays in the list and can be published again at any time.
+- **Delete**: removes one record. Deleting the published record removes the platform from public results immediately.
+- Versions are limited to 64 bytes of letters, digits, and `.` `-` `_` `+`, with at least one digit. The download link may be empty or an `http://` / `https://` URL; release notes are limited to 4000 bytes.
+
+`GET /api/version` requires no session, is always served on the signaling port (including when the separate admin port is enabled), and reflects writes without a restart:
+
+```json
+{
+  "platforms": [
+    {
+      "platform": "windows",
+      "latest_version": "1.0.1",
+      "min_supported_version": "1.0.0",
+      "download_url": "https://download.example.com/steerdesk-1.0.1.exe",
+      "release_notes": "Fixes remote session recovery",
+      "published_at": 1766361600
+    }
+  ]
+}
+```
+
+`published_at` is when the record was last saved (Unix seconds). An empty `min_supported_version` disables the minimum-version check; comparisons happen on the client, the server only reports fields. Responses carry `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`; with nothing published the body is `{"platforms":[]}`.
 
 ## Daily-active metric
 

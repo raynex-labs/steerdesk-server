@@ -53,6 +53,24 @@
 .announcement-item[aria-pressed="true"] { border-color: var(--text); background: var(--selected); }
 .announcement-item small { display: block; color: var(--muted); margin-top: 5px; }
 @media (max-width: 800px) { .announcement-layout { grid-template-columns: 1fr; } }
+.release-layout { display: grid; align-items: start; grid-template-columns: minmax(260px, 1fr) minmax(320px, 2fr); gap: 20px; }
+.release-list-panel, .release-editor { padding: 20px; }
+.release-editor { display: flex; flex-direction: column; gap: 10px; }
+.release-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.release-fields label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; color: var(--muted); }
+.release-fields input, .release-fields select { width: 100%; color: var(--text); }
+.release-editor textarea { min-width: 0; width: 100%; resize: vertical; font: inherit; border: 1px solid var(--control-border); border-radius: var(--radius); padding: 12px; }
+.release-publish { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.release-publish input { width: auto; }
+.release-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.release-item { display: block; width: 100%; text-align: left; margin-bottom: 8px; overflow-wrap: anywhere; }
+.release-item[aria-pressed="true"] { border-color: var(--text); background: var(--selected); }
+.release-item-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.release-item small { display: block; color: var(--muted); margin-top: 5px; }
+.release-excerpt { display: block; color: var(--muted); margin-top: 6px; font-size: 12px; max-height: 3.6em; overflow: hidden; }
+.release-group-label { margin: 14px 0 8px; color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.release-group-label:first-child { margin-top: 0; }
+@media (max-width: 800px) { .release-layout { grid-template-columns: 1fr; } .release-fields { grid-template-columns: 1fr; } }
 * { box-sizing: border-box; }
 body { margin: 0; -webkit-text-size-adjust: 100%; }
 button, input, select { font: inherit; }

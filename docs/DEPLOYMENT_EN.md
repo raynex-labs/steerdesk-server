@@ -159,7 +159,7 @@ Notes: the desktop client uses the **system trust store**; this dialog has no ce
 
 ## Status endpoint
 
-`GET /stats` and `GET /api/stats` share the HTTPS port with WSS, require **no admin login**, return aggregate statistics, and allow cross-origin reads:
+`GET /stats` and `GET /api/stats` share the HTTPS port with WSS, require **no admin login**, return aggregate statistics, and allow cross-origin reads. The same port also serves the public `GET /api/version` (published client releases; see the [admin guide](ADMIN_EN.md#client-releases)):
 
 ```bash
 curl --fail --cacert /var/lib/steerdesk/certs/steerdesk.hrids.com_root.crt \

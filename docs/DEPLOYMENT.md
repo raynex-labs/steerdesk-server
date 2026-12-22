@@ -56,7 +56,7 @@ openssl rand -hex 32
 
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
-| `STEERDESK_SERVER_PORT`，默认 `9099` | TCP | WSS、状态接口与管理后台 |
+| `STEERDESK_SERVER_PORT`，默认 `9099` | TCP | WSS、状态接口、版本接口与管理后台 |
 | `COTURN_PORT`，默认 `3478` | TCP / UDP | STUN / TURN |
 | `MIN_PORT`–`MAX_PORT`，默认 `50000`–`60000` | UDP | TURN 中继媒体 |
 
@@ -159,7 +159,7 @@ iPhone / iPad：手动安装根证书描述文件后，到 **设置 → 通用 �
 
 ## 状态接口
 
-`GET /stats` 与 `GET /api/stats` 与 WSS 共用 HTTPS 端口，**无需管理登录**，返回汇总统计并允许跨域：
+`GET /stats`、`GET /api/stats` 与 WSS 共用 HTTPS 端口，**无需管理登录**，返回汇总统计并允许跨域；同一端口还提供无需登录的 `GET /api/version`（已发布的客户端版本，见[后台管理指南](ADMIN.md#client-releases)）：
 
 ```bash
 curl --fail --cacert /var/lib/steerdesk/certs/steerdesk.hrids.com_root.crt \

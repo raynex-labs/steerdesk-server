@@ -11,7 +11,7 @@ Current version: **v1.0.0**
 - **Signaling** — device login, session setup, and message relay over WSS
 - **Device management** — device identities, password verification, presence, and session records, all persisted in SQLite
 - **Relay support** — issues short-lived TURN credentials on demand; clients prefer direct P2P and fall back to Coturn relay when needed
-- **Admin dashboard** — served at `/admin`: online and daily-active metrics, session management, device-data export and cleanup
+- **Admin dashboard** — served at `/admin`: online and daily-active metrics, session management, device-data export and cleanup, client release publishing
 
 Companion projects: [SteerDesk desktop client](https://github.com/kunkundi/steerdesk) · [SteerDesk web client](https://github.com/kunkundi/steerdesk-web-client) · [Coturn](https://github.com/coturn/coturn) (relay service, bundled automatically in Compose deployments)
 
@@ -43,7 +43,7 @@ The full variable list is documented in [.env.example](.env.example).
 
 | Port | Protocol | Purpose |
 | --- | --- | --- |
-| `9099` | TCP | WSS signaling, HTTPS stats, and admin dashboard |
+| `9099` | TCP | WSS signaling, HTTPS stats and version endpoint, and admin dashboard |
 | `3478` | TCP / UDP | STUN / TURN |
 | `50000`–`60000` | UDP | TURN relay range |
 
@@ -85,7 +85,7 @@ Certificate details and per-platform trust commands: [DEPLOYMENT_EN.md](docs/DEP
 
 ## Admin dashboard
 
-With `ADMIN_USERNAME` / `ADMIN_PASSWORD` set, open `https://server:9099/admin`. Available pages cover the runtime overview, server resources, data management, risk controls, announcements, and settings; the dashboard can also listen on its own port (`STEERDESK_ADMIN_PORT`). See [ADMIN_EN.md](docs/ADMIN_EN.md) for features and metric definitions.
+With `ADMIN_USERNAME` / `ADMIN_PASSWORD` set, open `https://server:9099/admin`. Available pages cover the runtime overview, server resources, data management, risk controls, announcements, client releases, and settings; the dashboard can also listen on its own port (`STEERDESK_ADMIN_PORT`). See [ADMIN_EN.md](docs/ADMIN_EN.md) for features and metric definitions.
 
 ## Operations notes
 

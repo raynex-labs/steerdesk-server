@@ -68,6 +68,17 @@ void SetJsonResponse(server::connection_ptr con,
   con->set_body(body.dump());
 }
 
+std::string RequestPath(const std::string& resource) {
+  const auto query = resource.find('?');
+  return query == std::string::npos ? resource : resource.substr(0, query);
+}
+
+// Routes reachable without an administrator session on the signaling port.
+bool IsPublicHttpRoute(const std::string& resource) {
+  const auto path = RequestPath(resource);
+  return path == "/stats" || path == "/api/stats" || path == "/api/version";
+}
+
 void RestorePersistedRemoteControlSessions(
     const std::shared_ptr<TransmissionManager>& transmission,
     DeviceDBManager* db, SessionRecovery* recovery) {
@@ -194,6 +205,11 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
   notification_service_ = std::make_unique<NotificationService>(db_path);
   notification_read_service_ = std::make_unique<NotificationService>(
       db_path, NotificationStore::OpenMode::ReadOnly);
+  release_store_ = std::make_unique<ReleaseStore>(db_path);
+  release_read_store_ = std::make_unique<ReleaseStore>(
+      db_path, ReleaseStore::OpenMode::ReadOnly);
+  public_versions_ =
+      std::make_shared<const nlohmann::json>(release_store_->PublicPlatforms());
   announcement_catalog_ = std::make_shared<const NotificationStore::Catalog>(
       notification_service_->PublicCatalog());
   notification_service_->SetPublicChangeCallback(
@@ -263,6 +279,16 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
       admin_read_db_.get(), nullptr, std::chrono::milliseconds(1000));
   admin_read_controller_->SetNotificationService(
       notification_read_service_.get());
+  admin_controller_->SetReleaseStore(release_store_.get());
+  admin_controller_->SetReleaseChangeCallback([this] {
+    auto snapshot =
+        std::make_shared<const nlohmann::json>(release_store_->PublicPlatforms());
+    server_.get_io_service().post([this, snapshot = std::move(snapshot)] {
+      if (stopping_) return;
+      public_versions_ = std::move(snapshot);
+    });
+  });
+  admin_read_controller_->SetReleaseStore(release_read_store_.get());
   admin_read_controller_->SetAuthLimiter(signal_negotiation_->AuthLimiter());
   admin_controller_->SetSessionRecovery(session_recovery_.get());
   admin_read_controller_->SetSessionRecovery(session_recovery_.get());
@@ -1090,10 +1116,17 @@ void SignalServer::OnHttp(websocketpp::connection_hdl hdl) {
   CompleteHandshake(it->second, true);
   const auto resource = con->get_resource();
   const bool admin = AdminController::IsAdminRoute(resource);
-  if ((admin && admin_listener_) ||
-      (!admin && resource != "/stats" && resource != "/api/stats")) {
+  if ((admin && admin_listener_) || (!admin && !IsPublicHttpRoute(resource))) {
     SetJsonResponse(con, websocketpp::http::status_code::not_found,
                     {{"error", "not_found"}});
+    return;
+  }
+  if (!admin && RequestPath(resource) == "/api/version") {
+    // The snapshot is immutable and published on this thread only.
+    SetJsonResponse(
+        con, websocketpp::http::status_code::ok,
+        public_versions_ ? *public_versions_
+                         : nlohmann::json{{"platforms", nlohmann::json::array()}});
     return;
   }
   auto request = HttpRequest(con, it->second->source_address);

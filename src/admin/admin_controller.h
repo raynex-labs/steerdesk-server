@@ -16,6 +16,7 @@
 #include "transmission_manager.h"
 
 class NotificationService;
+class ReleaseStore;
 class SessionRecovery;
 
 struct AdminConnectionCapacity {
@@ -80,6 +81,10 @@ class AdminController {
   void SetNotificationService(NotificationService* notifications) {
     notifications_ = notifications;
   }
+  void SetReleaseStore(ReleaseStore* releases) { releases_ = releases; }
+  void SetReleaseChangeCallback(std::function<void()> fn) {
+    release_changed_ = std::move(fn);
+  }
   nlohmann::json GetPublicStats() const { return BuildStats(); }
   void SetSessionRecovery(SessionRecovery* recovery) { recovery_ = recovery; }
   void SetAuthLimiter(std::shared_ptr<DeviceAuthLimiter> limiter) { auth_limiter_ = std::move(limiter); }
@@ -96,6 +101,7 @@ class AdminController {
   AdminHttpResponse HandleRuntimeSettings(const AdminHttpRequest& request, bool preview);
   AdminHttpResponse HandleCapacity(const AdminHttpRequest& request);
   AdminHttpResponse HandleRiskControl(const AdminHttpRequest& request);
+  AdminHttpResponse HandleReleases(const AdminHttpRequest& request);
 
   bool IsAuthorized(const AdminHttpRequest& request);
   nlohmann::json BuildStats() const;
@@ -121,6 +127,8 @@ class AdminController {
   std::function<void(const std::string&, nlohmann::json)> send_to_user_;
   std::function<void(const std::string&)> device_data_cleanup_;
   NotificationService* notifications_ = nullptr;
+  ReleaseStore* releases_ = nullptr;
+  std::function<void()> release_changed_;
   SessionRecovery* recovery_ = nullptr;
   std::shared_ptr<DeviceAuthLimiter> auth_limiter_;
 };

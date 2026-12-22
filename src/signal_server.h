@@ -29,6 +29,7 @@
 #include "device_db_manager.h"
 #include "notification_service.h"
 #include "presence_manager.h"
+#include "release_store.h"
 #include "resource_monitor.h"
 #include "session_recovery.h"
 #include "credential_queue.h"
@@ -293,6 +294,10 @@ class SignalServer {
   std::unique_ptr<PresenceManager> presence_manager_;
   std::unique_ptr<NotificationService> notification_service_;
   std::unique_ptr<NotificationService> notification_read_service_;
+  std::unique_ptr<ReleaseStore> release_store_;
+  std::unique_ptr<ReleaseStore> release_read_store_;
+  // Written only on the network thread; served without touching SQLite.
+  std::shared_ptr<const nlohmann::json> public_versions_;
   std::unique_ptr<AdminAuth> admin_auth_;
   std::unique_ptr<AdminController> admin_controller_;
   std::unique_ptr<DeviceDBManager> admin_read_db_;
